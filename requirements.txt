@@ -1,0 +1,16 @@
+pandas
+numpy
+scikit-learn
+shap
+matplotlib
+seaborn
+joblib
+torch
+fastapi
+uvicorn
+streamlit
+groq
+python-dotenv
+kagglehub
+pydantic
+requests

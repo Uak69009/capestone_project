@@ -1,0 +1,20 @@
+# Raw data
+data/raw/*
+
+# Environment variables
+.env
+
+# Python caching & byte code
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Virtual environment
+venv/
+
+# OS files
+.DS_Store
+
+# Large model artifacts (to be generated or downloaded locally)
+models/*.pt
+models/*.joblib
