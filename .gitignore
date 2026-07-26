@@ -18,3 +18,4 @@ venv/
 # Large model artifacts (to be generated or downloaded locally)
 models/*.pt
 models/*.joblib
+data/

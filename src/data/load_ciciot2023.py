@@ -1,107 +1,58 @@
-import os
-import glob
 import pandas as pd
 import numpy as np
-from sklearn.preprocessing import LabelEncoder
+import kagglehub
+import glob, os, gc
 
+def download_ciciot2023():
+    """Downloads CICIoT2023 raw files via kagglehub, returns local dir path."""
+    path = kagglehub.dataset_download("madhavmalhotra/unb-cic-iot-dataset")
+    return path
 
-def load_and_downsample_ciciot2023(
-    raw_data_dir: str,
-    target_processed_dir: str,
-    sample_fraction: float = 0.05
-) -> pd.DataFrame:
+def load_and_downsample(
+    target_labels,
+    sample_frac=0.03,
+    chunk_size=200_000,
+    output_path="data/processed/ciciot2023_clean.csv",
+    raw_dir=None,
+):
     """
-    Loads raw CICIoT2023 CSV files, downsamples them for MVP training,
-    and saves the processed dataset.
-
-    Parameters:
-        raw_data_dir (str): Path to raw CSVs directory.
-        target_processed_dir (str): Path to save downsampled CSV.
-        sample_fraction (float): Fraction of dataset to keep
-                                 (default 5%).
-
-    Returns:
-        pd.DataFrame: Downsampled and combined DataFrame.
+    Loads CICIoT2023 CSV shards, filters to target_labels, downsamples per file,
+    saves cleaned dataset to output_path. Memory-safe via chunked reads.
     """
-    csv_files = sorted(
-        glob.glob(os.path.join(raw_data_dir, "**", "*.csv"), recursive=True)
-    )
-    if not csv_files:
-        raise FileNotFoundError(
-            f"No CSV files found in {raw_data_dir}. "
-            "Download the dataset first via kagglehub."
-        )
+    if raw_dir is None:
+        raw_dir = download_ciciot2023()
 
-    frames = []
-    for fpath in csv_files:
-        try:
-            chunk = pd.read_csv(fpath, low_memory=False)
-        except Exception as exc:
-            print(f"[WARN] Skipping {fpath}: {exc}")
-            continue
+    all_files = sorted(glob.glob(os.path.join(raw_dir, "**", "*.csv"), recursive=True))
+    if not all_files:
+        raise FileNotFoundError(f"No CSVs found under {raw_dir}")
 
-        # Downsample each file independently to keep memory low
-        if sample_fraction < 1.0:
-            chunk = chunk.sample(
-                frac=sample_fraction,
-                random_state=42
-            )
-        frames.append(chunk)
+    collected = []
+    for i, f in enumerate(all_files):
+        for chunk in pd.read_csv(f, chunksize=chunk_size, low_memory=False):
+            chunk.columns = [c.strip() for c in chunk.columns]
+            label_col = "label" if "label" in chunk.columns else "Label"
 
-    df = pd.concat(frames, ignore_index=True)
+            chunk = chunk[chunk[label_col].isin(target_labels)]
+            if chunk.empty:
+                continue
 
-    # Normalize column names: lowercase, strip whitespace
-    df.columns = (
-        df.columns.str.strip().str.lower().str.replace(" ", "_")
-    )
+            float_cols = chunk.select_dtypes(include="float64").columns
+            chunk[float_cols] = chunk[float_cols].astype("float32")
 
-    # Identify the label column (CICIoT2023 uses "label")
-    label_col = None
-    for candidate in ["label", "attack_type", "class"]:
-        if candidate in df.columns:
-            label_col = candidate
-            break
-    if label_col is None:
-        raise KeyError(
-            "Could not find a label column. "
-            f"Available columns: {list(df.columns)}"
-        )
+            sampled = chunk.sample(frac=sample_frac, random_state=42)
+            collected.append(sampled)
+            del chunk
+        gc.collect()
+        print(f"[CICIoT2023] {i+1}/{len(all_files)} files processed")
 
-    # Drop rows where the label is missing
-    df.dropna(subset=[label_col], inplace=True)
+    if not collected:
+        raise ValueError("No rows matched target_labels — check label names in dataset.")
 
-    # Replace inf values with NaN then fill NaN with 0
-    df.replace([np.inf, -np.inf], np.nan, inplace=True)
-    df.fillna(0, inplace=True)
+    final_df = pd.concat(collected, ignore_index=True)
+    del collected
+    gc.collect()
 
-    # Encode attack category labels as integers
-    le = LabelEncoder()
-    df["label_encoded"] = le.fit_transform(
-        df[label_col].astype(str)
-    )
-
-    # Save class mapping for later reference
-    os.makedirs(target_processed_dir, exist_ok=True)
-    class_map = dict(
-        zip(le.classes_, le.transform(le.classes_))
-    )
-    map_df = pd.DataFrame(
-        list(class_map.items()),
-        columns=["class_name", "encoded_value"]
-    )
-    map_df.to_csv(
-        os.path.join(target_processed_dir, "ciciot2023_class_map.csv"),
-        index=False
-    )
-
-    # Save the processed downsampled dataset
-    out_path = os.path.join(
-        target_processed_dir, "ciciot2023_processed.csv"
-    )
-    df.to_csv(out_path, index=False)
-    print(
-        f"[INFO] Saved processed CICIoT2023 dataset "
-        f"({len(df)} rows) to {out_path}"
-    )
-
-    return df
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    final_df.to_csv(output_path, index=False)
+    print(f"[CICIoT2023] Saved {final_df.shape[0]} rows -> {output_path}")
+    return final_df
